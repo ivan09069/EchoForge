@@ -14,12 +14,15 @@ export default function useCryptoMomentum(
   const [data, setData] = useState([]);
   const [rm2eScores, setRm2eScores] = useState([]);
   const [isOnline, setIsOnline] = useState(true);
-  const retryDelayRef = useRef(2500);
+  const retryDelayRef = useRef(pollingInterval);
 
   useEffect(() => {
-    let intervalId;
+    let timeoutId;
+    let cancelled = false;
 
     const fetchData = async () => {
+      let nextDelay = pollingInterval;
+
       try {
         const response = await axios.get(
           `https://api.coingecko.com/api/v3/coins/markets`,
@@ -110,31 +113,41 @@ export default function useCryptoMomentum(
         setIsOnline(true);
 
         // Reset retry delay on success
-        retryDelayRef.current = 2500;
+        retryDelayRef.current = pollingInterval;
+        nextDelay = pollingInterval;
       } catch (error) {
         console.error('Error fetching crypto data:', error);
 
-        // Handle rate limiting (429 error)
+        // Handle rate limiting (429 error) with a real scheduling backoff.
         if (error.response && error.response.status === 429) {
-          // Double delay up to 60000ms max
-          retryDelayRef.current = Math.min(retryDelayRef.current * 2, 60000);
-          console.warn(`Rate limited. Retry delay increased to ${retryDelayRef.current}ms`);
+          retryDelayRef.current = Math.min(
+            Math.max(retryDelayRef.current, pollingInterval) * 2,
+            60000
+          );
+          nextDelay = retryDelayRef.current;
+          console.warn(`Rate limited. Retry delay increased to ${nextDelay}ms`);
+        } else {
+          retryDelayRef.current = pollingInterval;
+          nextDelay = pollingInterval;
         }
 
         // Mark as offline on error
         setIsOnline(false);
+      } finally {
+        // Schedule only after the current request completes so retries cannot overlap.
+        if (!cancelled) {
+          timeoutId = setTimeout(fetchData, nextDelay);
+        }
       }
     };
 
-    // Initial fetch
+    // Initial fetch; subsequent requests are scheduled by fetchData itself.
     fetchData();
 
-    // Set up polling with current retry delay
-    intervalId = setInterval(fetchData, pollingInterval);
-
     return () => {
-      if (intervalId) {
-        clearInterval(intervalId);
+      cancelled = true;
+      if (timeoutId) {
+        clearTimeout(timeoutId);
       }
     };
   }, [symbols, pollingInterval]);
